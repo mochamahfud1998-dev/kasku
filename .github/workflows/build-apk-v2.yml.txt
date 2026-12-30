@@ -1,0 +1,387 @@
+name: Build KasKu APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - 'index.html'
+      - 'icon-192.png'
+      - 'icon-512.png'
+      - '.github/workflows/*.yml'
+      - '.github/workflows/*.yaml'
+
+permissions:
+  contents: read
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Prepare Android SDK build tools
+        run: |
+          set -euo pipefail
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          if [ ! -f "$SDK/platforms/android-34/android.jar" ] || [ ! -x "$SDK/build-tools/34.0.0/aapt2" ]; then
+            SDKM="$(command -v sdkmanager || find "$SDK/cmdline-tools" -type f -name sdkmanager 2>/dev/null | head -n 1 || true)"
+            if [ -z "$SDKM" ]; then
+              echo "sdkmanager tidak ditemukan di $SDK"
+              exit 1
+            fi
+            { yes || true; } | "$SDKM" --sdk_root="$SDK" --licenses > /dev/null || true
+            "$SDKM" --sdk_root="$SDK" "platforms;android-34" "build-tools;34.0.0"
+          fi
+          echo "ANDROID_JAR=$SDK/platforms/android-34/android.jar" >> "$GITHUB_ENV"
+          echo "BT=$SDK/build-tools/34.0.0" >> "$GITHUB_ENV"
+
+      - name: Generate Android WebView project
+        run: |
+          set -euo pipefail
+          rm -rf android_build
+          mkdir -p android_build/assets \
+                   android_build/res/values \
+                   android_build/res/mipmap-xxhdpi \
+                   android_build/res/mipmap-xxxhdpi \
+                   android_build/src/id/kasku/app \
+                   android_build/gen \
+                   android_build/classes \
+                   android_build/dex
+
+          if [ ! -f index.html ]; then
+            echo 'File index.html tidak ditemukan di folder utama repository!'
+            exit 1
+          fi
+          cp index.html android_build/assets/index.html
+          if [ -f icon-192.png ]; then
+            cp icon-192.png android_build/assets/icon-192.png
+            cp icon-192.png android_build/res/mipmap-xxhdpi/ic_launcher.png
+          fi
+          if [ -f icon-512.png ]; then
+            cp icon-512.png android_build/res/mipmap-xxxhdpi/ic_launcher.png
+          elif [ -f icon-192.png ]; then
+            cp icon-192.png android_build/res/mipmap-xxxhdpi/ic_launcher.png
+          fi
+
+          python3 - << 'PYEOF'
+          p = 'android_build/assets/index.html'
+          with open(p, 'r', encoding='utf-8') as f:
+              html = f.read()
+          target = 'function downloadBlob(content, filename, mime) {'
+          hook = (
+              target +
+              "\n    if (window.KasKuAndroid && typeof window.KasKuAndroid.saveTextFile === 'function') {"
+              " window.KasKuAndroid.saveTextFile(String(content), String(filename), String(mime || 'application/octet-stream'));"
+              " return; }"
+          )
+          if target in html:
+              html = html.replace(target, hook, 1)
+              with open(p, 'w', encoding='utf-8') as f:
+                  f.write(html)
+              print('Patched downloadBlob successfully')
+          else:
+              print('downloadBlob target not found, skipping patch')
+          PYEOF
+
+          cat << 'EOF' > android_build/res/values/strings.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <string name="app_name">KasKu</string>
+          </resources>
+          EOF
+
+          cat << 'EOF' > android_build/AndroidManifest.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android"
+              package="id.kasku.app"
+              android:versionCode="1"
+              android:versionName="1.0.0">
+
+              <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="34" />
+              <uses-permission android:name="android.permission.INTERNET" />
+              <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+
+              <application
+                  android:label="@string/app_name"
+                  android:icon="@mipmap/ic_launcher"
+                  android:roundIcon="@mipmap/ic_launcher"
+                  android:allowBackup="true"
+                  android:hardwareAccelerated="true"
+                  android:usesCleartextTraffic="false"
+                  android:theme="@android:style/Theme.DeviceDefault.Light.NoActionBar">
+
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true"
+                      android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize|screenLayout"
+                      android:windowSoftInputMode="adjustResize">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          EOF
+
+          cat << 'EOF' > android_build/src/id/kasku/app/MainActivity.java
+          package id.kasku.app;
+
+          import android.app.Activity;
+          import android.content.ActivityNotFoundException;
+          import android.content.Intent;
+          import android.graphics.Color;
+          import android.net.Uri;
+          import android.os.Bundle;
+          import android.view.Window;
+          import android.view.WindowManager;
+          import android.webkit.JavascriptInterface;
+          import android.webkit.ValueCallback;
+          import android.webkit.WebChromeClient;
+          import android.webkit.WebResourceRequest;
+          import android.webkit.WebSettings;
+          import android.webkit.WebView;
+          import android.webkit.WebViewClient;
+          import android.widget.Toast;
+          import java.io.OutputStream;
+
+          public class MainActivity extends Activity {
+              private static final int REQ_PICK_FILE = 1001;
+              private static final int REQ_SAVE_FILE = 1002;
+
+              private WebView webView;
+              private ValueCallback<Uri[]> fileCallback;
+              private String pendingContent;
+
+              @Override
+              @SuppressWarnings("deprecation")
+              protected void onCreate(Bundle savedInstanceState) {
+                  super.onCreate(savedInstanceState);
+
+                  Window window = getWindow();
+                  window.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
+                  window.setStatusBarColor(Color.parseColor("#0f766e"));
+                  window.getDecorView().setSystemUiVisibility(0);
+
+                  webView = new WebView(this);
+                  webView.setBackgroundColor(Color.parseColor("#f1f5f9"));
+
+                  WebSettings settings = webView.getSettings();
+                  settings.setJavaScriptEnabled(true);
+                  settings.setDomStorageEnabled(true);
+                  settings.setDatabaseEnabled(true);
+                  settings.setAllowFileAccess(true);
+                  settings.setAllowContentAccess(true);
+                  settings.setAllowFileAccessFromFileURLs(false);
+                  settings.setAllowUniversalAccessFromFileURLs(false);
+                  settings.setLoadWithOverviewMode(true);
+                  settings.setUseWideViewPort(true);
+                  settings.setSupportZoom(false);
+                  settings.setBuiltInZoomControls(false);
+                  settings.setDisplayZoomControls(false);
+                  settings.setTextZoom(100);
+                  settings.setCacheMode(WebSettings.LOAD_DEFAULT);
+
+                  webView.addJavascriptInterface(new JsBridge(), "KasKuAndroid");
+
+                  webView.setWebViewClient(new WebViewClient() {
+                      @Override
+                      public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                          Uri uri = request.getUrl();
+                          String scheme = uri != null ? uri.getScheme() : null;
+                          if ("file".equals(scheme) || "about".equals(scheme) || "data".equals(scheme) || "blob".equals(scheme)) {
+                              return false;
+                          }
+                          if ("http".equals(scheme) || "https".equals(scheme)) {
+                              try {
+                                  startActivity(new Intent(Intent.ACTION_VIEW, uri));
+                              } catch (Exception ignored) {
+                                  Toast.makeText(MainActivity.this, "Tidak bisa membuka tautan", Toast.LENGTH_SHORT).show();
+                              }
+                              return true;
+                          }
+                          return false;
+                      }
+                  });
+
+                  webView.setWebChromeClient(new WebChromeClient() {
+                      @Override
+                      public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback, FileChooserParams params) {
+                          if (fileCallback != null) {
+                              fileCallback.onReceiveValue(null);
+                              fileCallback = null;
+                          }
+                          fileCallback = callback;
+                          Intent intent = new Intent(Intent.ACTION_GET_CONTENT);
+                          intent.addCategory(Intent.CATEGORY_OPENABLE);
+                          intent.setType("*/*");
+                          try {
+                              startActivityForResult(Intent.createChooser(intent, "Pilih file backup JSON"), REQ_PICK_FILE);
+                          } catch (ActivityNotFoundException e) {
+                              fileCallback = null;
+                              Toast.makeText(MainActivity.this, "Aplikasi pemilih file tidak tersedia", Toast.LENGTH_SHORT).show();
+                              return false;
+                          }
+                          return true;
+                      }
+                  });
+
+                  setContentView(webView);
+                  webView.loadUrl("file:///android_asset/index.html");
+              }
+
+              private class JsBridge {
+                  @JavascriptInterface
+                  public void saveTextFile(final String content, final String filename, final String mime) {
+                      runOnUiThread(new Runnable() {
+                          @Override
+                          public void run() {
+                              pendingContent = content != null ? content : "";
+                              String cleanMime = (mime != null && mime.contains("/"))
+                                      ? mime.split(";")[0].trim()
+                                      : "application/octet-stream";
+                              Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+                              intent.addCategory(Intent.CATEGORY_OPENABLE);
+                              intent.setType(cleanMime);
+                              intent.putExtra(Intent.EXTRA_TITLE, filename != null ? filename : "kasku-backup.json");
+                              try {
+                                  startActivityForResult(intent, REQ_SAVE_FILE);
+                              } catch (ActivityNotFoundException e) {
+                                  pendingContent = null;
+                                  Toast.makeText(MainActivity.this, "Tidak bisa membuka dialog simpan file", Toast.LENGTH_SHORT).show();
+                              }
+                          }
+                      });
+                  }
+              }
+
+              @Override
+              protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+                  if (requestCode == REQ_PICK_FILE) {
+                      if (fileCallback != null) {
+                          Uri[] results = null;
+                          if (resultCode == RESULT_OK && data != null && data.getData() != null) {
+                              results = new Uri[]{ data.getData() };
+                          }
+                          fileCallback.onReceiveValue(results);
+                          fileCallback = null;
+                      }
+                      return;
+                  }
+                  if (requestCode == REQ_SAVE_FILE) {
+                      if (resultCode == RESULT_OK && data != null && data.getData() != null && pendingContent != null) {
+                          OutputStream os = null;
+                          try {
+                              os = getContentResolver().openOutputStream(data.getData());
+                              if (os != null) {
+                                  os.write(pendingContent.getBytes("UTF-8"));
+                                  os.flush();
+                              }
+                              Toast.makeText(this, "File berhasil disimpan!", Toast.LENGTH_SHORT).show();
+                          } catch (Exception e) {
+                              Toast.makeText(this, "Gagal menyimpan file", Toast.LENGTH_SHORT).show();
+                          } finally {
+                              if (os != null) {
+                                  try { os.close(); } catch (Exception ignored) {}
+                              }
+                          }
+                      }
+                      pendingContent = null;
+                      return;
+                  }
+                  super.onActivityResult(requestCode, resultCode, data);
+              }
+
+              @Override
+              @SuppressWarnings("deprecation")
+              public void onBackPressed() {
+                  if (webView == null) {
+                      super.onBackPressed();
+                      return;
+                  }
+                  webView.evaluateJavascript(
+                      "(function(){var m=document.getElementById('modal-backdrop');if(m&&m.classList.contains('open')){var c=document.getElementById('modal-close');if(c)c.click();return 'closed';}return 'none';})()",
+                      new ValueCallback<String>() {
+                          @Override
+                          public void onReceiveValue(String value) {
+                              if (value == null || !value.contains("closed")) {
+                                  if (webView != null && webView.canGoBack()) {
+                                      webView.goBack();
+                                  } else {
+                                      finish();
+                                  }
+                              }
+                          }
+                      }
+                  );
+              }
+
+              @Override
+              protected void onDestroy() {
+                  if (webView != null) {
+                      webView.destroy();
+                      webView = null;
+                  }
+                  super.onDestroy();
+              }
+          }
+          EOF
+
+      - name: Compile, package, and sign APK
+        run: |
+          set -euo pipefail
+          "$BT/aapt2" compile --dir android_build/res -o android_build/res.zip
+          "$BT/aapt2" link \
+            -o android_build/unsigned.apk \
+            -I "$ANDROID_JAR" \
+            --manifest android_build/AndroidManifest.xml \
+            -A android_build/assets \
+            android_build/res.zip \
+            --java android_build/gen \
+            --auto-add-overlay
+
+          javac -encoding UTF-8 -source 1.8 -target 1.8 \
+            -classpath "$ANDROID_JAR" \
+            -d android_build/classes \
+            $(find android_build/gen android_build/src -name '*.java')
+
+          "$BT/d8" --lib "$ANDROID_JAR" --min-api 24 \
+            --output android_build/dex \
+            $(find android_build/classes -name '*.class')
+
+          python3 -c "import zipfile; z=zipfile.ZipFile('android_build/unsigned.apk','a',zipfile.ZIP_DEFLATED); z.write('android_build/dex/classes.dex','classes.dex'); z.close()"
+
+          "$BT/zipalign" -f -p 4 android_build/unsigned.apk android_build/aligned.apk
+
+          keytool -genkeypair -noprompt \
+            -keystore android_build/kasku.keystore \
+            -storepass android -alias kasku -keypass android \
+            -keyalg RSA -keysize 2048 -validity 10000 \
+            -dname "CN=KasKu,O=KasKu,C=ID"
+
+          "$BT/apksigner" sign \
+            --ks android_build/kasku.keystore \
+            --ks-pass pass:android \
+            --key-pass pass:android \
+            --ks-key-alias kasku \
+            --out KasKu.apk \
+            android_build/aligned.apk
+
+          "$BT/apksigner" verify --print-certs KasKu.apk
+          ls -lh KasKu.apk
+
+      - name: Upload KasKu APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: KasKu-APK
+          path: KasKu.apk
+          retention-days: 30
