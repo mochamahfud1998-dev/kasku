@@ -103,7 +103,7 @@ jobs:
           <?xml version="1.0" encoding="utf-8"?>
           <manifest xmlns:android="http://schemas.android.com/apk/res/android"
               package="id.kasku.app"
-              android:versionCode="1"
+              android:versionCode="__VERSION_CODE__"
               android:versionName="1.0.0">
 
               <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="34" />
@@ -132,6 +132,8 @@ jobs:
               </application>
           </manifest>
           EOF
+
+          sed -i "s/__VERSION_CODE__/${GITHUB_RUN_NUMBER}/" android_build/AndroidManifest.xml
 
           cat << 'EOF' > android_build/src/id/kasku/app/MainActivity.java
           package id.kasku.app;
@@ -337,6 +339,8 @@ jobs:
           EOF
 
       - name: Compile, package, and sign APK
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
         run: |
           set -euo pipefail
           "$BT/aapt2" compile --dir android_build/res -o android_build/res.zip
@@ -362,11 +366,11 @@ jobs:
 
           "$BT/zipalign" -f -p 4 android_build/unsigned.apk android_build/aligned.apk
 
-          keytool -genkeypair -noprompt \
-            -keystore android_build/kasku.keystore \
-            -storepass android -alias kasku -keypass android \
-            -keyalg RSA -keysize 2048 -validity 10000 \
-            -dname "CN=KasKu,O=KasKu,C=ID"
+          if [ -z "${KEYSTORE_BASE64:-}" ]; then
+            echo "::error::Secret KEYSTORE_BASE64 belum diisi (Settings > Secrets and variables > Actions)"
+            exit 1
+          fi
+          printf '%s' "$KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > android_build/kasku.keystore
 
           "$BT/apksigner" sign \
             --ks android_build/kasku.keystore \
