@@ -1599,7 +1599,7 @@
   function renderAll() {
     renderChrome();
     switch (state.activeTab) {
-      case 'beranda': renderBeranda(); break;
+      case 'beranda': renderBeranda(); renderNotifBanner(); break;
       case 'dompet': renderDompet(); break;
       case 'riwayat': renderRiwayat(); break;
       case 'utang': renderUtang(); break;
@@ -2241,6 +2241,13 @@
       </div>
 
       <div class="set-group">
+        <button type="button" class="set-item" id="btn-open-notif">
+          <div class="set-item-l">
+            <span class="set-ico" style="background:var(--pos-soft);color:var(--pos)">${ICONS.swap}</span>
+            <div><div class="set-title">Catat Otomatis</div><div class="set-desc">Dari notifikasi bank & e-wallet</div></div>
+          </div>
+          ${ICONS.chev}
+        </button>
         <button type="button" class="set-item" data-action="open-pin">
           <div class="set-item-l">
             <span class="set-ico" style="background:var(--neg-soft);color:var(--neg)">${ICONS.lock}</span>
@@ -2299,6 +2306,7 @@
       showToast('Nama usaha diperbarui');
     });
     $('#import-file-input')?.addEventListener('change', handleImportJSON);
+    $('#btn-open-notif')?.addEventListener('click', openNotifModal);
   }
 
 
@@ -2724,7 +2732,8 @@
           else toWalletId = newId;
           openTxModal({
             editId: existing?.id || null, type: txType, amount, adminFee,
-            walletId, toWalletId, category, note, date, ws: wsVal
+            walletId, toWalletId, category, note, date, ws: wsVal,
+            notifId: opts.notifId, onSaved: opts.onSaved
           });
         });
       };
@@ -2753,6 +2762,8 @@
           ws: wsVal,
           createdAt: existing ? (existing.createdAt || new Date().toISOString()) : new Date().toISOString()
         };
+        const notifId = existing ? existing.notifId : opts.notifId;
+        if (notifId) rec.notifId = notifId;
         if (existing) {
           const idx = state.tx.findIndex(t => t.id === existing.id);
           if (idx >= 0) state.tx[idx] = rec;
@@ -2764,6 +2775,7 @@
         closeModal();
         renderAll();
         showToast(existing ? 'Transaksi diperbarui' : 'Transaksi tersimpan');
+        if (opts.onSaved) opts.onSaved();
       });
 
       $('#tm-del', body)?.addEventListener('click', () => {
@@ -2779,6 +2791,152 @@
 
     openModal(existing ? 'Edit Transaksi' : 'Catat Transaksi', '');
     renderBody();
+  }
+
+  /* =========================================================
+     CATAT OTOMATIS DARI NOTIFIKASI
+     Teks notifikasi disimpan terpisah (tidak ikut cadangan/Cloud).
+     ========================================================= */
+  const NOTIF_KEY = 'kasku_notif_v1';
+  const NOTIF_PROVIDERS = [
+    ['BCA', /\b(my)?bca\b/i], ['BRI', /\bbri(mo)?\b/i], ['Mandiri', /mandiri|livin/i], ['BNI', /\bbni\b|wondr/i],
+    ['BSI', /\bbsi\b|byond/i], ['Bank Jago', /\bjago\b/i], ['SeaBank', /seabank/i], ['CIMB Niaga', /cimb|octo/i],
+    ['Permata', /permata/i], ['BTN', /\bbtn\b|bale/i], ['Danamon', /danamon|d-bank/i], ['Bank Mega', /\bmega\b/i],
+    ['Krom', /\bkrom\b/i], ['GoPay', /gopay|gojek/i], ['ShopeePay', /shopee/i], ['OVO', /\bovo\b/i],
+    ['LinkAja', /linkaja/i], ['i.saku', /i\.saku/i], ['DANA', /\bdana\b(?! masuk| keluar)/i]
+  ];
+
+  function parseNotif(text, app = '') {
+    const s = String(text || '').replace(/terima ?kasih/gi, ' ').replace(/\s+/g, ' ');
+    if (/\botp\b|kode verifikasi|promo|diskon|voucher|gagal|ditolak|dibatalkan|menunggu|jatuh tempo/i.test(s)) return null;
+    const found = [...s.matchAll(/(?:\bRp|\bIDR)\.?\s*(\d[\d.,]*)/gi)];
+    if (!found.length) return null;
+    const amount = Number(found[0][1].replace(/[.,]+$/, '').replace(/[.,]\d{2}$/, '').replace(/\D/g, ''));
+    if (!amount) return null;
+    const kirimKeKita = /mengirim(kan)? (kamu|anda)|mengirimimu|transfer(an)? (masuk|dari)/i.test(s);
+    const masuk = kirimKeKita || /\b(uang masuk|dana masuk|menerima|terima|diterima|refund|pengembalian dana)\b/i.test(s);
+    const keluar = !kirimKeKita && /\b(pembayaran|membayar|bayar|transfer ke|kirim uang|mengirim|tarik tunai|debit|uang keluar|dana keluar|pembelian|transaksi qris)\b/i.test(s);
+    const type = masuk && !keluar ? 'masuk' : (keluar && !masuk ? 'keluar' : '');
+    const hit = NOTIF_PROVIDERS.find(([, re]) => re.test(app || s));
+    const provider = hit ? hit[0] : '';
+    const same = state.wallets.filter(w => provider && String(w.provider || w.name).toLowerCase() === provider.toLowerCase());
+    const walletId = same.length === 1 ? same[0].id : '';
+    return { amount, type, walletId, clear: !!(type && walletId && found.length === 1) };
+  }
+
+  function loadNotif() {
+    try {
+      const d = JSON.parse(localStorage.getItem(NOTIF_KEY) || '{}');
+      return { auto: !!d.auto, inbox: Array.isArray(d.inbox) ? d.inbox : [] };
+    } catch { return { auto: false, inbox: [] }; }
+  }
+  function saveNotif(d) {
+    try { localStorage.setItem(NOTIF_KEY, JSON.stringify(d)); return true; } catch { return false; }
+  }
+  function dropNotif(id) {
+    const d = loadNotif();
+    d.inbox = d.inbox.filter(x => x.id !== id);
+    saveNotif(d);
+  }
+
+  function isoDay(ms) {
+    const d = new Date(ms || Date.now());
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  }
+
+  function syncNotif() {
+    const bridge = window.KasKuAndroid;
+    if (!bridge || typeof bridge.getNotifications !== 'function') return;
+    let queue = [];
+    try { queue = JSON.parse(bridge.getNotifications()); } catch { return; }
+    if (!queue.length) return;
+    const d = loadNotif();
+    let recorded = 0;
+    for (const n of queue) {
+      const p = parseNotif(n.text, n.app);
+      if (!p || d.inbox.some(x => x.id === n.id) || state.tx.some(t => t.notifId === n.id)) continue;
+      if (d.auto && p.clear) {
+        state.tx.unshift({
+          id: uid('tx'), notifId: n.id, type: p.type, amount: p.amount, adminFee: 0,
+          walletId: p.walletId, toWalletId: '', category: 'Lainnya',
+          note: `Otomatis: ${String(n.text).slice(0, 80)}`, date: isoDay(n.time),
+          ws: getWalletById(p.walletId).ws || 'pribadi', createdAt: new Date().toISOString()
+        });
+        recorded++;
+      } else {
+        d.inbox.unshift(n);
+      }
+    }
+    d.inbox = d.inbox.slice(0, 100);
+    if (recorded) saveState();
+    if (!saveNotif(d)) return; // biarkan antrean tetap ada di HP
+    bridge.ackNotifications(JSON.stringify(queue.map(n => n.id)));
+    if (recorded || $('#view-beranda')) renderAll();
+    if (recorded) showToast(`${recorded} transaksi dicatat otomatis`);
+  }
+  window.kaskuSyncNotif = syncNotif;
+
+  function recordFromText(text, app, time, notifId) {
+    const p = parseNotif(text, app);
+    if (!p) { showToast('Nominal transaksi tidak terbaca'); return; }
+    openTxModal({
+      type: p.type || 'keluar', amount: p.amount, walletId: p.walletId || undefined,
+      note: String(text).slice(0, 80), date: isoDay(time), notifId,
+      onSaved: () => { if (notifId) dropNotif(notifId); renderAll(); }
+    });
+    if (!p.type || !p.walletId) showToast('Periksa jenis transaksi dan dompetnya');
+  }
+
+  function openNotifModal() {
+    const bridge = window.KasKuAndroid;
+    const native = !!(bridge && typeof bridge.notifAccessGranted === 'function');
+    const d = loadNotif();
+    openModal('Catat Otomatis', `
+      ${native ? `
+        <div class="xs muted">Izin baca notifikasi: <strong>${bridge.notifAccessGranted() ? 'Aktif' : 'Belum aktif'}</strong>. KasKu hanya mengambil notifikasi aplikasi bank & e-wallet, dan menyimpannya di HP ini. Transaksi yang dicatat ikut tersimpan di cadangan/Cloud.</div>
+        <button type="button" class="btn btn-sm btn-soft btn-block mt-2" id="nt-perm">Atur Izin Notifikasi</button>
+        <label class="row-gap mt-2"><input type="checkbox" id="nt-auto" ${d.auto ? 'checked' : ''} /> <span>Langsung catat jika jelas terbaca</span></label>
+      ` : `<div class="xs muted">Baca notifikasi otomatis hanya ada di aplikasi APK. Di web, tempel teks notifikasinya di bawah.</div>`}
+      <div class="field mt-2">
+        <label for="nt-text">Tempel teks notifikasi</label>
+        <input type="text" class="input" id="nt-text" placeholder="Mis. BCA: Pembayaran Rp50.000 berhasil" />
+      </div>
+      <button type="button" class="btn btn-sm btn-block" id="nt-read">Baca Teks</button>
+      <div class="card-title mt-2">Perlu ditinjau (${d.inbox.length})</div>
+      ${d.inbox.map((n, i) => `
+        <div class="card mt-1">
+          <div class="xs bold">${esc(n.app)}</div>
+          <div class="xs muted">${esc(n.text)}</div>
+          <div class="row-gap mt-1">
+            <button type="button" class="btn btn-sm" data-nt-ok="${i}">Catat</button>
+            <button type="button" class="btn btn-sm btn-outline" data-nt-no="${i}">Abaikan</button>
+          </div>
+        </div>`).join('') || '<div class="xs muted">Tidak ada.</div>'}
+    `, (body) => {
+      $('#nt-perm', body)?.addEventListener('click', () => { closeModal(); bridge.openNotifSettings(); });
+      $('#nt-auto', body)?.addEventListener('change', (e) => {
+        const cur = loadNotif(); cur.auto = e.target.checked; saveNotif(cur);
+      });
+      $('#nt-read', body)?.addEventListener('click', () => recordFromText($('#nt-text', body).value, '', Date.now()));
+      $$('[data-nt-ok]', body).forEach(b => b.addEventListener('click', () => {
+        const n = d.inbox[b.dataset.ntOk];
+        recordFromText(n.text, n.app, n.time, n.id);
+      }));
+      $$('[data-nt-no]', body).forEach(b => b.addEventListener('click', () => {
+        dropNotif(d.inbox[b.dataset.ntNo].id);
+        renderAll();
+        openNotifModal();
+      }));
+    });
+  }
+
+  function renderNotifBanner() {
+    $('#notif-banner')?.remove();
+    const count = loadNotif().inbox.length;
+    if (!count) return;
+    $('#view-beranda').insertAdjacentHTML('afterbegin',
+      `<button type="button" id="notif-banner" class="btn btn-soft btn-block">${count} notifikasi transaksi perlu ditinjau</button>`);
+    $('#notif-banner').addEventListener('click', openNotifModal);
   }
 
   /* =========================================================
@@ -4094,6 +4252,7 @@ async function initFirebaseFromState() {
      BOOT
      ========================================================= */
   renderAll();
+  syncNotif();
   if (state.account.pinHash) showPinLock();
   if (state.firebase.enabled) initFirebaseFromState();
 })();

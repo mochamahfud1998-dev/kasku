@@ -110,6 +110,13 @@ jobs:
               <uses-permission android:name="android.permission.INTERNET" />
               <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
 
+              <queries>
+                  <intent>
+                      <action android:name="android.intent.action.MAIN" />
+                      <category android:name="android.intent.category.LAUNCHER" />
+                  </intent>
+              </queries>
+
               <application
                   android:label="@string/app_name"
                   android:icon="@mipmap/ic_launcher"
@@ -129,11 +136,102 @@ jobs:
                           <category android:name="android.intent.category.LAUNCHER" />
                       </intent-filter>
                   </activity>
+                  <service
+                      android:name=".NotifService"
+                      android:label="KasKu - Catat Otomatis"
+                      android:exported="true"
+                      android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+                      <intent-filter>
+                          <action android:name="android.service.notification.NotificationListenerService" />
+                      </intent-filter>
+                  </service>
               </application>
           </manifest>
           EOF
 
           sed -i "s/__VERSION_CODE__/${GITHUB_RUN_NUMBER}/" android_build/AndroidManifest.xml
+
+          cat << 'EOF' > android_build/src/id/kasku/app/NotifService.java
+          package id.kasku.app;
+
+          import android.app.Notification;
+          import android.content.Context;
+          import android.content.SharedPreferences;
+          import android.content.pm.PackageManager;
+          import android.os.Bundle;
+          import android.service.notification.NotificationListenerService;
+          import android.service.notification.StatusBarNotification;
+          import org.json.JSONArray;
+          import org.json.JSONObject;
+          import java.util.regex.Pattern;
+
+          public class NotifService extends NotificationListenerService {
+              // Hanya notifikasi dari aplikasi bank / e-wallet yang disimpan.
+              private static final Pattern APPS = Pattern.compile(
+                  "\\b(bca|mybca|bri|brimo|mandiri|livin|bni|wondr|bsi|byond|jago|seabank|krom|cimb|octo|permata|btn|bale|danamon|d-bank|mega|dana|gopay|gojek|ovo|shopee|shopeepay|linkaja|i\\.saku)\\b",
+                  Pattern.CASE_INSENSITIVE);
+              private static final Pattern SECRET = Pattern.compile(
+                  "otp|kode verifikasi|kode rahasia|verification code|\\bpin\\b|password",
+                  Pattern.CASE_INSENSITIVE);
+              private static final Object LOCK = new Object();
+
+              static SharedPreferences prefs(Context c) {
+                  return c.getSharedPreferences("kasku_notif", Context.MODE_PRIVATE);
+              }
+
+              @Override
+              public void onNotificationPosted(StatusBarNotification sbn) {
+                  try {
+                      Notification n = sbn.getNotification();
+                      if ((n.flags & Notification.FLAG_GROUP_SUMMARY) != 0) return;
+                      if (getPackageName().equals(sbn.getPackageName())) return;
+                      PackageManager pm = getPackageManager();
+                      String app = pm.getApplicationLabel(pm.getApplicationInfo(sbn.getPackageName(), 0)).toString();
+                      if (!APPS.matcher(app).find()) return;
+                      Bundle x = n.extras;
+                      CharSequence title = x.getCharSequence(Notification.EXTRA_TITLE);
+                      CharSequence text = x.getCharSequence(Notification.EXTRA_BIG_TEXT);
+                      if (text == null) text = x.getCharSequence(Notification.EXTRA_TEXT);
+                      String body = ((title == null ? "" : title + ". ") + (text == null ? "" : text)).trim();
+                      if (body.isEmpty() || SECRET.matcher(body).find()) return;
+                      String id = sbn.getPackageName() + "|" + n.when + "|" + body.hashCode();
+
+                      synchronized (LOCK) {
+                          SharedPreferences p = prefs(this);
+                          JSONArray seen = new JSONArray(p.getString("seen", "[]"));
+                          for (int i = 0; i < seen.length(); i++) if (id.equals(seen.getString(i))) return;
+                          seen.put(id);
+                          while (seen.length() > 300) seen.remove(0);
+                          JSONArray queue = new JSONArray(p.getString("queue", "[]"));
+                          queue.put(new JSONObject().put("id", id).put("app", app).put("text", body).put("time", sbn.getPostTime()));
+                          while (queue.length() > 100) queue.remove(0);
+                          p.edit().putString("seen", seen.toString()).putString("queue", queue.toString()).apply();
+                      }
+                  } catch (Exception ignored) {}
+              }
+
+              static String read(Context c) {
+                  synchronized (LOCK) { return prefs(c).getString("queue", "[]"); }
+              }
+
+              static void ack(Context c, String idsJson) {
+                  synchronized (LOCK) {
+                      try {
+                          JSONArray ids = new JSONArray(idsJson);
+                          JSONArray queue = new JSONArray(prefs(c).getString("queue", "[]"));
+                          JSONArray keep = new JSONArray();
+                          for (int i = 0; i < queue.length(); i++) {
+                              boolean done = false;
+                              for (int j = 0; j < ids.length(); j++)
+                                  if (ids.getString(j).equals(queue.getJSONObject(i).getString("id"))) done = true;
+                              if (!done) keep.put(queue.getJSONObject(i));
+                          }
+                          prefs(c).edit().putString("queue", keep.toString()).apply();
+                      } catch (Exception ignored) {}
+                  }
+              }
+          }
+          EOF
 
           cat << 'EOF' > android_build/src/id/kasku/app/MainActivity.java
           package id.kasku.app;
@@ -243,6 +341,29 @@ jobs:
 
               private class JsBridge {
                   @JavascriptInterface
+                  public boolean notifAccessGranted() {
+                      String on = android.provider.Settings.Secure.getString(getContentResolver(), "enabled_notification_listeners");
+                      return on != null && on.contains(getPackageName() + "/");
+                  }
+
+                  @JavascriptInterface
+                  public void openNotifSettings() {
+                      try {
+                          startActivity(new Intent("android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS"));
+                      } catch (Exception ignored) {}
+                  }
+
+                  @JavascriptInterface
+                  public String getNotifications() {
+                      return NotifService.read(MainActivity.this);
+                  }
+
+                  @JavascriptInterface
+                  public void ackNotifications(String idsJson) {
+                      NotifService.ack(MainActivity.this, idsJson);
+                  }
+
+                  @JavascriptInterface
                   public void saveTextFile(final String content, final String filename, final String mime) {
                       runOnUiThread(new Runnable() {
                           @Override
@@ -264,6 +385,12 @@ jobs:
                           }
                       });
                   }
+              }
+
+              @Override
+              protected void onResume() {
+                  super.onResume();
+                  if (webView != null) webView.evaluateJavascript("window.kaskuSyncNotif&&window.kaskuSyncNotif()", null);
               }
 
               @Override
