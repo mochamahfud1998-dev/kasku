@@ -2264,8 +2264,9 @@
         </button>
       </div>
 
-      <div class="card">
-        <div class="card-title mb-2">Data & Backup</div>
+      <details class="card">
+        <summary class="card-title" style="cursor:pointer">Data & Backup</summary>
+        <div class="mt-2"></div>
         <div class="grid-2">
           <button type="button" class="btn btn-sm btn-soft" data-action="export-json">Ekspor JSON</button>
           <button type="button" class="btn btn-sm btn-outline" data-action="import-json">Impor JSON</button>
@@ -2274,7 +2275,7 @@
         </div>
         <input type="file" id="import-file-input" accept="application/json,.json" class="hidden" />
         <button type="button" class="btn btn-sm btn-danger btn-block mt-2" data-action="reset-all">Reset Semua Data</button>
-      </div>
+      </details>
 
       <div class="card xs muted" style="text-align:center">
         <strong>KasKu PWA v1.0</strong> — Dompet × Bento<br/>
