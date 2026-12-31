@@ -1312,7 +1312,13 @@
     try {
       const raw = localStorage.getItem(STORAGE_KEY);
       if (!raw) return defaultState();
-      const parsed = JSON.parse(raw);
+      return normalizeState(JSON.parse(raw));
+    } catch {
+      return defaultState();
+    }
+  }
+
+  function normalizeState(parsed) {
       const def = defaultState();
       return {
         ...def,
@@ -1335,9 +1341,6 @@
         customProviders: Array.isArray(parsed.customProviders) ? parsed.customProviders : [],
         calcHistory: Array.isArray(parsed.calcHistory) ? parsed.calcHistory : []
       };
-    } catch {
-      return defaultState();
-    }
   }
 
   function saveState() {
@@ -2590,6 +2593,7 @@
 
       $('#wm-del', body)?.addEventListener('click', () => {
         if (!existing) return;
+        if (state.wallets.length <= 1) { showToast('Minimal harus ada satu dompet'); return; }
         const linked = state.tx.filter(t => t.walletId === existing.id || t.toWalletId === existing.id).length;
         const msg = linked
           ? `Dompet "${existing.name}" memiliki ${linked} transaksi terkait. Tetap hapus dompet ini?`
@@ -2751,6 +2755,7 @@
         if (existing) {
           const idx = state.tx.findIndex(t => t.id === existing.id);
           if (idx >= 0) state.tx[idx] = rec;
+          syncDebtWithTx(rec.id, rec);
         } else {
           state.tx.unshift(rec);
         }
@@ -2763,6 +2768,7 @@
       $('#tm-del', body)?.addEventListener('click', () => {
         if (!existing || !confirm('Hapus transaksi ini?')) return;
         state.tx = state.tx.filter(t => t.id !== existing.id);
+        syncDebtWithTx(existing.id, null);
         saveState();
         closeModal();
         renderAll();
@@ -2857,6 +2863,17 @@
     });
   }
 
+  /* Ubah/hapus transaksi cicilan ikut memperbarui catatan utang */
+  function syncDebtWithTx(txId, rec) {
+    for (const d of state.debts) {
+      const i = (d.installments || []).findIndex(x => x.txId === txId);
+      if (i < 0) continue;
+      if (rec) Object.assign(d.installments[i], { amount: rec.amount, date: rec.date, walletId: rec.walletId });
+      else d.installments.splice(i, 1);
+      d.settled = computeDebtPaid(d) >= d.amount;
+    }
+  }
+
   function openPayDebtModal(debtId) {
     const d = state.debts.find(x => x.id === debtId);
     if (!d) return;
@@ -2907,12 +2924,14 @@
         const syncTx = $('#pm-sync-tx', body)?.checked;
         if (amt <= 0) { showToast('Masukkan nominal pembayaran > 0'); return; }
         d.installments = d.installments || [];
-        d.installments.push({ id: uid('ins'), amount: amt, walletId: syncTx ? walletId : '', date, note });
+        if (amt > computeDebtRemaining(d) && !d.settled) { showToast('Pembayaran melebihi sisa tagihan'); return; }
+        const txId = syncTx && walletId ? uid('tx') : '';
+        d.installments.push({ id: uid('ins'), txId, amount: amt, walletId: syncTx ? walletId : '', date, note });
         if (computeDebtPaid(d) >= d.amount) d.settled = true;
 
         if (syncTx && walletId) {
           state.tx.unshift({
-            id: uid('tx'),
+            id: txId,
             type: d.kind === 'piutang' ? 'masuk' : 'keluar',
             amount: amt,
             adminFee: 0,
@@ -3538,7 +3557,7 @@ async function initFirebaseFromState() {
       if (!snap.exists()) { showToast('Belum ada data di Cloud'); return; }
       const parsed = JSON.parse(snap.data().json);
       const fbKeep = state.firebase;
-      state = { ...defaultState(), ...parsed, firebase: fbKeep };
+      state = { ...normalizeState(parsed), firebase: fbKeep };
       state.firebase.lastSync = new Date().toLocaleString('id-ID');
       saveState();
       renderAll();
@@ -3781,7 +3800,7 @@ async function initFirebaseFromState() {
         const parsed = JSON.parse(String(reader.result));
         if (!parsed || !Array.isArray(parsed.wallets)) throw new Error('bad');
         if (!confirm('Impor backup ini akan mengganti data saat ini. Lanjutkan?')) return;
-        state = { ...defaultState(), ...parsed };
+        state = { ...normalizeState(parsed), firebase: state.firebase };
         saveState();
         renderAll();
         showToast('Data berhasil diimpor!');
