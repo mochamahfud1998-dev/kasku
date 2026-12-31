@@ -3633,7 +3633,10 @@ async function initFirebaseFromState() {
         <div class="small mb-2">Status Login: <strong>${esc(userTxt())}</strong>${state.firebase.lastSync ? `<br/><span class="xs muted">Sync terakhir: ${esc(state.firebase.lastSync)}</span>` : ''}</div>
         ${!ui.fbUser ? `
           <div class="field"><input type="email" class="input" id="fb-email" placeholder="Email" autocomplete="email" /></div>
-          <div class="field"><input type="password" class="input" id="fb-pass" placeholder="Password (min. 6 karakter)" autocomplete="current-password" /></div>
+          <div class="field"><div class="input-row">
+            <input type="password" class="input" id="fb-pass" placeholder="Password (min. 6 karakter)" autocomplete="current-password" autocapitalize="off" />
+            <button type="button" class="btn btn-sm btn-soft" id="fb-peek">Lihat</button>
+          </div></div>
           <div class="row-gap mb-2">
             <button type="button" class="btn btn-sm" style="flex:1" id="fb-login">Masuk</button>
             <button type="button" class="btn btn-sm btn-outline" style="flex:1" id="fb-register">Daftar</button>
@@ -3686,6 +3689,12 @@ async function initFirebaseFromState() {
         closeModal();
         renderAll();
         showToast('Beralih ke Mode Lokal');
+      });
+      $('#fb-peek', body)?.addEventListener('click', (e) => {
+        const inp = $('#fb-pass', body);
+        const show = inp.type === 'password';
+        inp.type = show ? 'text' : 'password';
+        e.currentTarget.textContent = show ? 'Tutup' : 'Lihat';
       });
       const doAuth = async (fn, okText) => {
         const em = ($('#fb-email', body)?.value || '').trim();
