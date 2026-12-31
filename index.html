@@ -3472,10 +3472,22 @@
     cloudPushTimer = setTimeout(() => pushStateToCloud(true), 1800);
   }
 
-  async function initFirebaseFromState() {
-    if (!state.firebase.enabled || !state.firebase.configJson) return false;
-    try {
-      const cfg = JSON.parse(state.firebase.configJson);
+  const DEFAULT_FIREBASE_CONFIG = JSON.stringify({
+  apiKey: "AIzaSyAuvEI6HlIXGnpwGMRvT89pqV72GvljfWo",
+  authDomain: "kasku-pribadi.firebaseapp.com",
+  projectId: "kasku-pribadi",
+  storageBucket: "kasku-pribadi.firebasestorage.app",
+  messagingSenderId: "119928295459",
+  appId: "1:119928295459:web:b6279a4fbeecfde6e56196",
+  measurementId: "G-LK2LRF6459"
+});
+
+async function initFirebaseFromState() {
+  const rawCfg = state.firebase.configJson || DEFAULT_FIREBASE_CONFIG;
+  if (!rawCfg) return false;
+  try {
+    const cfg = JSON.parse(rawCfg);
+
       if (!cfg.apiKey || !cfg.projectId) return false;
       const appMod = await import('https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js');
       const authMod = await import('https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js');
