@@ -3548,30 +3548,79 @@ async function initFirebaseFromState() {
     }
   }
 
-  function openFirebaseModal() {
-    const userTxt = ui.fbUser ? `${ui.fbUser.email || ui.fbUser.uid}` : 'Belum login';
-    openModal('Sinkronisasi Cloud (Firebase)', `
-      <p class="small muted mb-2">Opsional. Tanpa konfigurasi, KasKu tetap jalan 100% offline/lokal. Tempel objek JSON konfigurasi Web App dari Firebase Console untuk mengaktifkan sync multi-HP.</p>
-      <div class="field">
-        <label for="fb-cfg">Config JSON Firebase</label>
-        <textarea class="textarea mono" id="fb-cfg" style="font-size:0.75rem;min-height:110px" placeholder='{"apiKey":"...","authDomain":"...","projectId":"..."}'>${esc(state.firebase.configJson || '')}</textarea>
-      </div>
-      <div class="row-gap">
-        <button type="button" class="btn btn-sm" style="flex:1" id="fb-connect">Simpan & Hubungkan</button>
-        <button type="button" class="btn btn-sm btn-outline" id="fb-off">Mode Lokal</button>
-      </div>
+  function authErrorText(err) {
+    const map = {
+      'auth/email-already-in-use': 'Email sudah terdaftar — pakai tombol Masuk',
+      'auth/invalid-email': 'Format email salah',
+      'auth/missing-password': 'Password belum diisi',
+      'auth/weak-password': 'Password minimal 6 karakter',
+      'auth/invalid-credential': 'Email atau password salah (atau belum daftar)',
+      'auth/user-not-found': 'Email belum terdaftar',
+      'auth/wrong-password': 'Password salah',
+      'auth/too-many-requests': 'Terlalu banyak percobaan, coba lagi nanti',
+      'auth/network-request-failed': 'Tidak ada koneksi internet',
+      'auth/operation-not-allowed': 'Metode login ini belum diaktifkan di Firebase Console',
+      'auth/unauthorized-domain': 'Domain ini belum diizinkan di Firebase Console',
+      'auth/popup-blocked': 'Popup diblokir browser',
+      'auth/popup-closed-by-user': 'Login dibatalkan'
+    };
+    return map[err?.code] || `Gagal (${err?.code || 'tidak diketahui'})`;
+  }
+
+  /* Setelah login/daftar: jangan menimpa data Cloud tanpa persetujuan */
+  async function afterCloudLogin(okText) {
+    ui.fbUser = ui.fbApi.auth.currentUser;
+    try {
+      const { db, fsMod } = ui.fbApi;
+      const snap = await fsMod.getDoc(fsMod.doc(db, 'users', ui.fbUser.uid, 'kasku', 'state'));
+      closeModal();
+      if (!snap.exists()) {
+        state.firebase.enabled = true;
+        saveState();
+        showToast(okText);
+      } else if (confirm('Akun ini sudah punya data di Cloud.\n\nOK = ambil data Cloud (data di HP ini diganti).\nBatal = jangan ubah apa pun dulu.')) {
+        state.firebase.enabled = true;
+        await pullStateFromCloud();
+      } else {
+        state.firebase.enabled = false;
+        saveState();
+        showToast(`${okText} — sinkron otomatis belum aktif`);
+      }
+    } catch {
+      state.firebase.enabled = false;
+      saveState();
+      closeModal();
+      showToast('Login berhasil, tapi data Cloud tidak bisa dibaca — cek koneksi & Firestore Rules');
+    }
+    renderAll();
+  }
+
+  async function openFirebaseModal() {
+    if (!ui.fbReady) {
+      showToast('Menghubungkan...');
+      if (!(await initFirebaseFromState())) {
+        showToast('Tidak bisa terhubung — cek internet');
+      }
+    }
+    if (ui.fbReady) {
+      await ui.fbApi.auth.authStateReady();
+      ui.fbUser = ui.fbApi.auth.currentUser;
+    }
+    const userTxt = () => ui.fbUser ? `${ui.fbUser.email || ui.fbUser.uid}` : 'Belum login';
+    openModal('Akun & Sinkronisasi Cloud', `
+      <p class="small muted mb-2">Opsional. Tanpa login, KasKu tetap jalan offline dan data tersimpan di HP ini.</p>
       ${ui.fbReady ? `
-        <div class="divider"></div>
-        <div class="small mb-2">Status Login: <strong>${esc(userTxt)}</strong>${state.firebase.lastSync ? `<br/><span class="xs muted">Sync terakhir: ${esc(state.firebase.lastSync)}</span>` : ''}</div>
+        <div class="small mb-2">Status Login: <strong>${esc(userTxt())}</strong>${state.firebase.lastSync ? `<br/><span class="xs muted">Sync terakhir: ${esc(state.firebase.lastSync)}</span>` : ''}</div>
         ${!ui.fbUser ? `
-          <div class="grid-2 mb-2">
-            <input type="email" class="input" id="fb-email" placeholder="Email" />
-            <input type="password" class="input" id="fb-pass" placeholder="Password" />
-          </div>
+          <div class="field"><input type="email" class="input" id="fb-email" placeholder="Email" autocomplete="email" /></div>
+          <div class="field"><input type="password" class="input" id="fb-pass" placeholder="Password (min. 6 karakter)" autocomplete="current-password" /></div>
           <div class="row-gap mb-2">
-            <button type="button" class="btn btn-sm" style="flex:1" id="fb-login">Login Email</button>
-            <button type="button" class="btn btn-sm btn-soft" id="fb-google">Google</button>
+            <button type="button" class="btn btn-sm" style="flex:1" id="fb-login">Masuk</button>
+            <button type="button" class="btn btn-sm btn-outline" style="flex:1" id="fb-register">Daftar</button>
           </div>
+          ${window.KasKuAndroid
+            ? '<p class="xs muted mb-2">Di aplikasi APK, gunakan email dan password. Belum punya akun? Isi lalu ketuk Daftar.</p>'
+            : '<button type="button" class="btn btn-sm btn-soft btn-block mb-2" id="fb-google">Masuk dengan Google</button>'}
         ` : `
           <div class="grid-2 mb-2">
             <button type="button" class="btn btn-sm btn-soft" id="fb-push">Upload ke Cloud</button>
@@ -3579,7 +3628,19 @@ async function initFirebaseFromState() {
           </div>
           <button type="button" class="btn btn-sm btn-danger btn-block" id="fb-logout">Logout Cloud</button>
         `}
-      ` : ''}
+      ` : '<p class="small mb-2">Belum terhubung ke server. Cek internet lalu buka menu ini lagi.</p>'}
+      <div class="divider"></div>
+      <details>
+        <summary class="small muted">Pengaturan lanjutan</summary>
+        <div class="field">
+          <label for="fb-cfg">Config JSON Firebase (kosongkan bila tidak perlu)</label>
+          <textarea class="textarea mono" id="fb-cfg" style="font-size:0.75rem;min-height:110px" placeholder='{"apiKey":"...","authDomain":"...","projectId":"..."}'>${esc(state.firebase.configJson || '')}</textarea>
+        </div>
+        <div class="row-gap">
+          <button type="button" class="btn btn-sm" style="flex:1" id="fb-connect">Simpan & Hubungkan</button>
+          <button type="button" class="btn btn-sm btn-outline" id="fb-off">Mode Lokal</button>
+        </div>
+      </details>
     `, (body) => {
       $('#fb-connect', body)?.addEventListener('click', async () => {
         const raw = ($('#fb-cfg', body)?.value || '').trim();
@@ -3606,34 +3667,43 @@ async function initFirebaseFromState() {
         renderAll();
         showToast('Beralih ke Mode Lokal');
       });
-      $('#fb-login', body)?.addEventListener('click', async () => {
+      const doAuth = async (fn, okText) => {
+        const em = ($('#fb-email', body)?.value || '').trim();
+        const pw = $('#fb-pass', body)?.value || '';
+        if (!em || !pw) { showToast('Isi email dan password'); return; }
         try {
-          const em = $('#fb-email', body)?.value || '';
-          const pw = $('#fb-pass', body)?.value || '';
-          await ui.fbApi.authMod.signInWithEmailAndPassword(ui.fbApi.auth, em, pw);
-          closeModal();
-          renderAll();
-          showToast('Berhasil login Cloud');
-        } catch {
-          showToast('Login gagal — cek email/password & Auth Firebase');
+          await ui.fbApi.authMod[fn](ui.fbApi.auth, em, pw);
+        } catch (err) {
+          showToast(authErrorText(err));
+          return;
         }
-      });
+        await afterCloudLogin(okText);
+      };
+      $('#fb-login', body)?.addEventListener('click', () => doAuth('signInWithEmailAndPassword', 'Berhasil masuk'));
+      $('#fb-register', body)?.addEventListener('click', () => doAuth('createUserWithEmailAndPassword', 'Akun berhasil dibuat'));
       $('#fb-google', body)?.addEventListener('click', async () => {
         try {
           const provider = new ui.fbApi.authMod.GoogleAuthProvider();
+          provider.setCustomParameters({ prompt: 'select_account' });
           await ui.fbApi.authMod.signInWithPopup(ui.fbApi.auth, provider);
-          closeModal();
-          renderAll();
-          showToast('Login Google berhasil');
-        } catch {
-          showToast('Login Google gagal (cek domain di Firebase Console)');
+        } catch (err) {
+          showToast(authErrorText(err));
+          return;
         }
+        await afterCloudLogin('Login Google berhasil');
       });
-      $('#fb-push', body)?.addEventListener('click', () => pushStateToCloud(false));
-      $('#fb-pull', body)?.addEventListener('click', () => { pullStateFromCloud(); closeModal(); });
+      $('#fb-push', body)?.addEventListener('click', () => { state.firebase.enabled = true; saveState(); pushStateToCloud(false); });
+      $('#fb-pull', body)?.addEventListener('click', () => {
+        if (!confirm('Data di HP ini akan diganti data Cloud. Lanjutkan?')) return;
+        state.firebase.enabled = true;
+        pullStateFromCloud();
+        closeModal();
+      });
       $('#fb-logout', body)?.addEventListener('click', async () => {
         try { await ui.fbApi.authMod.signOut(ui.fbApi.auth); } catch {}
         ui.fbUser = null;
+        state.firebase.enabled = false;
+        saveState();
         closeModal();
         renderAll();
         showToast('Logout berhasil');
