@@ -1348,7 +1348,7 @@
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
     } catch {
-      showToast('Penyimpanan penuh — ekspor JSON disarankan');
+      showToast('Penyimpanan penuh — Simpan Cadangan disarankan');
     }
     if (ui.fbReady && ui.fbUser && state.firebase.enabled) {
       scheduleCloudPush();
@@ -2265,16 +2265,16 @@
       </div>
 
       <details class="card">
-        <summary class="card-title" style="cursor:pointer">Data & Backup</summary>
+        <summary class="card-title" style="cursor:pointer">Cadangan Data</summary>
         <div class="mt-2"></div>
         <div class="grid-2">
-          <button type="button" class="btn btn-sm btn-soft" data-action="export-json">Ekspor JSON</button>
-          <button type="button" class="btn btn-sm btn-outline" data-action="import-json">Impor JSON</button>
-          <button type="button" class="btn btn-sm btn-outline" data-action="export-csv">Ekspor CSV</button>
-          <button type="button" class="btn btn-sm btn-outline" data-action="load-demo">Data Contoh</button>
+          <button type="button" class="btn btn-sm btn-soft" data-action="export-json">Simpan Cadangan</button>
+          <button type="button" class="btn btn-sm btn-outline" data-action="import-json">Pulihkan Data</button>
+          <button type="button" class="btn btn-sm btn-outline" data-action="export-csv">Unduh ke Excel</button>
+          <button type="button" class="btn btn-sm btn-outline" data-action="load-demo">Coba Data Contoh</button>
         </div>
         <input type="file" id="import-file-input" accept="application/json,.json" class="hidden" />
-        <button type="button" class="btn btn-sm btn-danger btn-block mt-2" data-action="reset-all">Reset Semua Data</button>
+        <button type="button" class="btn btn-sm btn-danger btn-block mt-2" data-action="reset-all">Hapus Semua Data</button>
       </details>
 
       <div class="card xs muted" style="text-align:center">
@@ -3775,7 +3775,7 @@ async function initFirebaseFromState() {
 
   function exportJSON() {
     downloadBlob(JSON.stringify(state, null, 2), `kasku-backup-${todayISO()}.json`, 'application/json');
-    showToast('Backup JSON diunduh');
+    showToast('Cadangan disimpan');
   }
 
   function exportCSV() {
@@ -3995,7 +3995,7 @@ async function initFirebaseFromState() {
     } else if (act === 'load-demo') {
       loadDemoData();
     } else if (act === 'reset-all') {
-      if (confirm('Hapus SEMUA data lokal (dompet, transaksi, utang, catatan)?') && confirm('Yakin benar-benar reset? Pastikan sudah Ekspor JSON.')) {
+      if (confirm('Hapus SEMUA data lokal (dompet, transaksi, utang, catatan)?') && confirm('Yakin benar-benar reset? Pastikan sudah Simpan Cadangan.')) {
         state = defaultState();
         saveState();
         renderAll();
